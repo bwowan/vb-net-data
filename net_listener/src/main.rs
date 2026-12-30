@@ -9,7 +9,9 @@ use tokio;
 use flume;
 use anyhow::Result;
 mod capture;
+mod classify;
 mod console;
+mod counters;
 mod device;
 mod ipc_sender;
 mod parser;
@@ -25,6 +27,7 @@ const POOL_COUNT: usize = 1024;
 
 static SOCKET_PATH: &str = "/tmpu/net_listener_stats2.sock";
 
+/// Собирает конвейер «захват → парсеры → консоль и IPC» и ждёт Ctrl+C или конца захвата.
 #[tokio::main]
 async fn main() -> Result<()> {
     let log_file = match std::fs::File::create("/tmpu/net_listener.log") {
@@ -61,12 +64,14 @@ async fn main() -> Result<()> {
     println!("Logical cores: {cores}; parser tasks: {num_parsers}");
 
     let shutdown_flag: Arc<_> = Arc::new(AtomicBool::new(false));
+    let counters = Arc::new(counters::Counters::new());
     let cap_pool = mempool::MemPool::<common::NetData, POOL_COUNT>::new();
     let pool: &'static mempool::MemPool<common::NetData, POOL_COUNT> = unsafe { &*(&cap_pool as *const _) };
 
     //create pipes capture->parser->client
     let (capture_2_parser_sender, capture_2_parser_receiver) =
-        flume::bounded::<mempool::PoolSlot<common::NetData>>(POOL_COUNT / 2);
+        // Канал вмещает весь пул: ограничивают только слоты, иначе бронь для управляющих не работает.
+        flume::bounded::<mempool::PoolSlot<common::NetData>>(POOL_COUNT);
     let (parser_2_client_sender, parser_2_client_receiver) =
         tokio::sync::broadcast::channel::<mempool::PoolSlot<common::NetData>>(POOL_COUNT);
 
@@ -78,7 +83,8 @@ async fn main() -> Result<()> {
     client_handles.push(std::thread::spawn({
         let shutdown_flag = shutdown_flag.clone();
         let rx = parser_2_client_sender.subscribe();
-        || ipc_sender::run(SOCKET_PATH, rx, shutdown_flag)
+        let counters = counters.clone();
+        || ipc_sender::run(SOCKET_PATH, rx, shutdown_flag, counters)
     }));
 
 
@@ -88,7 +94,7 @@ async fn main() -> Result<()> {
         let tx = parser_2_client_sender.clone();
         let shutdown_flag = shutdown_flag.clone();
         parsers_handles.push(tokio::spawn(
-            parser::run(own_mac, rx, tx, shutdown_flag)
+            parser::run(own_mac, rx, tx, shutdown_flag, counters.clone())
         ));   
     }
 
@@ -106,6 +112,7 @@ async fn main() -> Result<()> {
                 capture_2_parser_sender,
                 shutdown_flag_clone,
                 pool,
+                counters,
             );
             let _ = capture_done_tx.send(());
         }));

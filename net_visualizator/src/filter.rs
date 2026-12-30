@@ -48,7 +48,7 @@ pub(crate) struct Filter {
     ectp     : bool,
     err      : bool,
     /// Подстрока по src/dst/info без учёта регистра; пустая — не режет.
-    text     : String,
+    pub(crate) text     : String,
 }
 
 impl Default for Filter {
@@ -81,6 +81,8 @@ impl Filter {
     /// Рисует все галочки и поле поиска (глобальный и локальный — один виджет).
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            // `horizontal_wrapped` (вокруг этой строки) — ряд с переносом, если не влезает по ширине.
+            // `checkbox` получает `&mut bool` и сам переключает его по клику: проверять `clicked()` не нужно.
             ui.label("Direction");
             for (flag, name) in self.dir.iter_mut().zip(DIR_NAMES) {
                 ui.checkbox(flag, name);
@@ -119,6 +121,7 @@ impl Filter {
         ui.horizontal(|ui| {
             ui.label("Search");
             ui.add(
+                // Однострочное поле: ширина и серая подсказка, пока пусто.
                 egui::TextEdit::singleline(&mut self.text)
                     .desired_width(280.0)
                     .hint_text("ip, mac, text"),
@@ -274,7 +277,7 @@ mod tests {
     use web_time::Instant;
 
     fn row_of(data: NetData) -> Row {
-        Row::from_owned(1, data)
+        Row::from_owned(common::CapMeta { seq: 1, ..Default::default() }, data)
     }
 
     /// Пакет виден только когда его пропускают оба фильтра.

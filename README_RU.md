@@ -7,6 +7,8 @@
 
 Английская версия: [README.md](README.md).
 
+Версия 2.0.0. Что изменилось — в [CHANGELOG.md](CHANGELOG.md). Нужен Rust 1.95 или новее (`rust-toolchain.toml` берёт stable из rustup).
+
 ## Что разбирает `net_listener`
 
 Цикл захвата отдаёт каждый кадр в разбор. Ethernet II выбирается по EtherType. Кадр с полем длины (≤ 0x05DC) читается как LLC/SNAP. Внутри IPv4 и IPv6 у пакета сохраняется один протокол L4.
@@ -36,7 +38,7 @@
 
 | Протокол | Что сохраняется |
 |---|---|
-| TCP | Порты источника и назначения. |
+| TCP | Порты источника и назначения, флаги. |
 | UDP | Порты и ярлык приложения по любому из портов. Выигрывает более конкретный: DHCP / DHCPv6 / mDNS / SSDP, затем DNS / LLMNR / NBNS / NTP, затем QUIC / WireGuard / ESP-over-UDP. |
 | ICMPv4 | Echo (идентификатор, номер), Destination Unreachable (код и MTU следующего узла при коде 4), Time Exceeded, Parameter Problem, Redirect (код и шлюз), Timestamp, Router Advertisement / Solicitation. Вложенная исходная дейтаграмма и список адресов RA не читаются. |
 | ICMPv6 | Echo, Destination Unreachable, Packet Too Big, Time Exceeded, Parameter Problem, NDP (Router Solicitation/Advertisement, Neighbor Solicitation/Advertisement, Redirect), MLD Query/Report/Done и MLDv2 Report. У Neighbor Solicitation сохраняется MAC источника, у Neighbor Advertisement — MAC цели. У Router Advertisement ещё до четырёх префиксов, до четырёх адресов RDNSS, первый домен DNSSL и MTU. Флаги L/A и сроки префикса не читаются. Остальные опции NDP и записи MLDv2 не читаются. |
@@ -73,6 +75,26 @@
 - QUIC дальше ярлыка порта.
 
 Контрольные суммы, сборка фрагментов, AH, GRE и SCTP не сделаны.
+
+## Что показывает `net_visualizator`
+
+| Вкладка | Содержимое |
+|---|---|
+| Data | Кадры данных: TCP, прочий UDP, ESP и другое. До 4000 строк. |
+| Control | Не IP, ICMP, ICMPv6, IGMP и служебный UDP (DNS, DHCP, NBNS, mDNS, LLMNR, SSDP). До 1000 строк. |
+| Connections | Соединения TCP и UDP с пакетами и байтами в обе стороны. |
+| MAC, IP | Адреса: сколько пакетов отправлено и получено, байты. |
+| ARP | Соответствия IPv4 ↔ MAC. IP с двумя разными MAC подсвечен. |
+| Protocols | Пакеты и байты по протоколам L2 и L4. |
+| Network | Схема обмена: по IP (в центре эта машина) или по MAC (звезда вокруг шлюза, групповые адреса сверху). Толщина линий — за 10 секунд или за всё время. |
+
+Вкладки добавляются кнопкой «+», переименовываются и закрываются правой кнопкой мыши. Внизу окна — общие счётчики и потери на стороне `net_listener`.
+
+На обычной машине за коммутатором виден только свой трафик и широковещательный.
+
+## Потери и очереди
+
+Кадр до разбора делится на управляющий и данные. Из 1024 слотов пула 10% оставлено управляющим: при перегрузке первыми отбрасываются данные. Номер кадра растёт и на потерянных, поэтому потеря видна по пропуску.
 
 ## Зависимости
 
@@ -131,6 +153,18 @@ cargo build --release --bin net_visualizator
 
 `net_listener` нужен пакет разработки libpcap (см. «Зависимости»). Окну достаточно обычного набора Rust.
 
+### Релизный архив
+
+```bash
+cargo build --release --workspace
+```
+
+Готовые бинарники — в `/tmpu/NetData/release/`. В архиве релиза лежат те же два файла; `net_listener` после распаковки нужны права:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
+```
+
 ### WASM
 
 `net_listener` для WASM не собирается: ему нужны libpcap и сырой сокет.
@@ -187,7 +221,7 @@ cargo run --bin net_visualizator -- \
   --socket /tmpu/net_visualizator.sock
 ```
 
-Любой из процессов может стартовать первым. Визуализатор биндит `/tmpu/net_visualizator.sock` и раз в секунду шлёт приветствие на `/tmpu/net_listener_stats2.sock`, пока кадры не пойдут. Слушатель биндит свой сокет и шлёт кадры тому, кто прислал это приветствие.
+Любой из процессов может стартовать первым. Визуализатор биндит `/tmpu/net_visualizator.sock` и раз в секунду шлёт приветствие на `/tmpu/net_listener_stats2.sock`, пока кадры не пойдут. Слушатель биндит свой сокет и шлёт кадры тому, кто прислал это приветствие. Раз в секунду он шлёт и счётчики захвата и потерь, они видны внизу окна. Обе программы собираются из одной версии: формат кадра сверяется строго.
 
 Журналы: `/tmpu/net_listener.log`, `/tmpu/net_visualizator.log`.
 

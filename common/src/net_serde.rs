@@ -1,6 +1,6 @@
-//! Бинарный кадр `NetData` для передачи между процессами.
+//! Бинарный кадр `IpcMsg` для передачи между процессами.
 //!
-//! Один кадр — одно значение `NetData`. Длина переменная: тело — bincode 2
+//! Один кадр — одно сообщение: пакет (`CapMeta` и `NetData`) или `ListenerStats`. Длина переменная: тело — bincode 2
 //! (serde, целые фиксированной ширины, little-endian), поэтому в hex-дампе
 //! порты и длины читаются как есть.
 //!
@@ -17,12 +17,14 @@
 //! в [`FrameHeader`]: задел на добавление полей без разрыва совместимости.
 
 use crate::net_common::{
-    CISCO_CDP_MAX_ADDRESSES, CISCO_CDP_MAX_ADDRESS_LEN, CISCO_CDP_MAX_TLVS, LLDP_TLV_MAX_LEN, NetData,
+    CISCO_CDP_MAX_ADDRESSES, CISCO_CDP_MAX_ADDRESS_LEN, CISCO_CDP_MAX_TLVS, CapMeta, IpcMsg, LLDP_TLV_MAX_LEN,
+    ListenerStats, NetData,
 };
 use bincode::config::{Configuration, Fixint, LittleEndian, NoLimit};
+use serde::Serialize;
 
 /// Старшая версия формата. Несовпадение — кадр не разбирается.
-pub const SER_VERSION: u16 = 1;
+pub const SER_VERSION: u16 = 2;
 /// Младшая версия формата. Не проверяется, доступна через [`FrameHeader`].
 pub const SER_SUBVERSION: u16 = 0;
 /// Размер заголовка кадра в байтах.
@@ -33,6 +35,8 @@ pub const SER_HEADER_LEN: usize = 16;
 /// `addresses` и `tlvs`. Буфер такого размера под `encode` и `recv` никогда не растёт.
 /// Тест `cdp_full_is_max_frame` следит, чтобы расширение `NetData` не пробило потолок.
 pub const SER_MAX_FRAME_LEN: usize = SER_HEADER_LEN
+    + 4                                                      // IpcMsg tag
+    + 20                                                     // CapMeta: 8 + 8 + 4
     + 20                                                     // EthData: 6 + 6 + dir + prot
     + 4                                                      // NetPayload tag
     + 4                                                      // CiscoData tag
@@ -119,13 +123,30 @@ const CRC64_TABLE: [u64; 256] = {
     table
 };
 
-/// Кодирует `data` в `buf` целиком: заголовок и тело. `buf` очищается,
+/// `IpcMsg` по ссылке: кадр кодируется прямо из слота пула, без копии `NetData`.
+/// Порядок и поля вариантов те же, что у `IpcMsg`, иначе байты не сойдутся.
+#[derive(Serialize)]
+enum IpcMsgRef<'a> {
+    Packet { meta: &'a CapMeta, data: &'a NetData },
+    Stats(&'a ListenerStats),
+}
+
+/// Кодирует пакет в `buf` целиком: заголовок и тело. `buf` очищается,
 /// ёмкость сохраняется — вызывающий переиспользует один `Vec` на все кадры.
-pub fn encode(data: &NetData, buf: &mut Vec<u8>) -> Result<(), SerError> {
+pub fn encode_packet(meta: &CapMeta, data: &NetData, buf: &mut Vec<u8>) -> Result<(), SerError> {
+    encode_msg(&IpcMsgRef::Packet { meta, data }, buf)
+}
+
+/// Кодирует статистику. С `buf` обращается так же, как [`encode_packet`].
+pub fn encode_stats(stats: &ListenerStats, buf: &mut Vec<u8>) -> Result<(), SerError> {
+    encode_msg(&IpcMsgRef::Stats(stats), buf)
+}
+
+fn encode_msg(msg: &IpcMsgRef<'_>, buf: &mut Vec<u8>) -> Result<(), SerError> {
     buf.clear();
     buf.resize(SER_HEADER_LEN, 0);
 
-    bincode::serde::encode_into_std_write(data, buf, CONFIG)
+    bincode::serde::encode_into_std_write(msg, buf, CONFIG)
         .map_err(|e| SerError::Codec(e.to_string()))?;
 
     let body = &buf[SER_HEADER_LEN..];
@@ -158,7 +179,7 @@ pub fn read_header(bytes: &[u8]) -> Result<FrameHeader, SerError> {
 
 /// Разбирает кадр: заголовок, версия, длина, контрольная сумма, затем тело.
 /// `bytes` — ровно один кадр (например, одна датаграмма).
-pub fn decode(bytes: &[u8]) -> Result<NetData, SerError> {
+pub fn decode(bytes: &[u8]) -> Result<IpcMsg, SerError> {
     let header = read_header(bytes)?;
     if header.version != SER_VERSION {
         return Err(SerError::Version { got: header.version });
@@ -170,9 +191,9 @@ pub fn decode(bytes: &[u8]) -> Result<NetData, SerError> {
     if body_checksum(body) != header.checksum {
         return Err(SerError::Checksum);
     }
-    let (data, _consumed) = bincode::serde::decode_from_slice::<NetData, _>(body, CONFIG)
+    let (msg, _consumed) = bincode::serde::decode_from_slice::<IpcMsg, _>(body, CONFIG)
         .map_err(|e| SerError::Codec(e.to_string()))?;
-    Ok(data)
+    Ok(msg)
 }
 
 #[cfg(test)]
@@ -223,6 +244,39 @@ mod tests {
         TLV_DATA { tlv_len: value.len() as u16, tlv_type: t, tlv_data: d }
     }
 
+    const META: CapMeta = CapMeta { seq: 7, ts_us: 1_700_000_000_123_456, orig_len: 1514 };
+
+    /// Большинству тестов важен только `NetData`: конверт с `META` прячется здесь.
+    fn encode(data: &NetData, buf: &mut Vec<u8>) -> Result<(), SerError> {
+        encode_packet(&META, data, buf)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<NetData, SerError> {
+        match super::decode(bytes)? {
+            IpcMsg::Packet { meta, data } => {
+                assert_eq!(meta, META);
+                Ok(data)
+            }
+            IpcMsg::Stats(_) => panic!("expected a packet"),
+        }
+    }
+
+    /// Статистика проходит туда и обратно и не путается с пакетом.
+    #[test]
+    fn roundtrip_stats() {
+        let stats = ListenerStats {
+            run_id: 1, captured: 2, kernel_lost: 3, capture_lost: 4, parse_errors: 5, ipc_lagged: 6, ipc_lost: 7,
+        };
+        let mut buf = Vec::new();
+        encode_stats(&stats, &mut buf).unwrap();
+        assert!(buf.len() < SER_MAX_FRAME_LEN);
+        match super::decode(&buf).unwrap() {
+            IpcMsg::Stats(back) => assert_eq!(back, stats),
+            IpcMsg::Packet { .. } => panic!("expected stats"),
+        }
+        assert_eq!(stats.lost(), 3 + 4 + 6 + 7);
+    }
+
     /// Ошибка разбора. `NetData` не `Debug`/`PartialEq`, поэтому `Result` целиком не сравнивается.
     fn decode_err(bytes: &[u8]) -> SerError {
         match decode(bytes) {
@@ -246,7 +300,7 @@ mod tests {
     fn tcp_frame() -> NetData {
         NetData {
             eth: eth(EthType::Ipv4),
-            payload: ip4(IpL4::Tcp { src_port: 51234, dst_port: 443 }, 1460),
+            payload: ip4(IpL4::Tcp { src_port: 51234, dst_port: 443, flags: TcpFlags(0x12) }, 1460),
         }
     }
 
@@ -271,11 +325,11 @@ mod tests {
         assert!(has(&443u16.to_le_bytes()), "dst_port not found");
     }
 
-    /// TCP-кадр компактный: укладывается в 80 байт вместе с заголовком.
+    /// TCP-кадр компактный: укладывается в 104 байта вместе с заголовком.
     #[test]
     fn tcp_frame_is_small() {
         let bytes = roundtrip(&tcp_frame());
-        assert!(bytes.len() <= 80, "tcp frame is {} bytes", bytes.len());
+        assert!(bytes.len() <= 104, "tcp frame is {} bytes", bytes.len());
     }
 
     /// `encode` переиспользует буфер: старое содержимое стирается, ёмкость остаётся.

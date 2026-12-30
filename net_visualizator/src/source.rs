@@ -1,7 +1,7 @@
-//! Откуда берутся кадры `NetData`. `poll` ничего не ждёт: вызвал — забрал то, что уже пришло.
+//! Откуда берутся сообщения `IpcMsg`: пакеты и статистика listener. `poll` ничего не ждёт: вызвал — забрал то, что уже пришло.
 //! Так его можно звать и из потока, и из кадра UI.
 
-use common::NetData;
+use common::IpcMsg;
 use web_time::Instant;
 
 /// Есть ли живой поток кадров.
@@ -14,7 +14,7 @@ pub enum LinkState {
 /// Неблокирующий источник кадров.
 pub trait DataSource {
     /// Забирает всё, что уже пришло; ничего не ждёт.
-    fn poll(&mut self, out: &mut Vec<NetData>);
+    fn poll(&mut self, out: &mut Vec<IpcMsg>);
     fn state(&self) -> LinkState;
     /// Сколько датаграмм не разобралось как кадр `net_serde`.
     fn decode_errors(&self) -> u64;
@@ -27,7 +27,7 @@ mod uds {
     use std::time::Duration;
 
     use super::{DataSource, LinkState};
-    use common::NetData;
+    use common::IpcMsg;
     use web_time::Instant;
 
     const HELLO_EVERY: Duration = Duration::from_secs(1);
@@ -100,7 +100,7 @@ mod uds {
     }
 
     impl DataSource for UdsSource {
-        fn poll(&mut self, out: &mut Vec<NetData>) {
+        fn poll(&mut self, out: &mut Vec<IpcMsg>) {
             // Пока кадров нет — hello раз в секунду. Так мы дожидаемся listener
             // и возвращаемся после его рестарта: он забывает peer.
             if self.silent() && self.last_hello.elapsed() >= HELLO_EVERY {
@@ -110,9 +110,9 @@ mod uds {
                 match self.sock.recv(&mut self.buf) {
                     Ok(0) => {}
                     Ok(n) => match common::net_serde::decode(&self.buf[..n]) {
-                        Ok(data) => {
+                        Ok(msg) => {
                             self.last_rx = Some(Instant::now());
-                            out.push(data);
+                            out.push(msg);
                         }
                         Err(e) => {
                             self.decode_errors += 1;
@@ -152,7 +152,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{DataSource, LinkState, UdsSource};
-    use common::{EthData, EthType, IpData, IpL4, MacAddr6, NetData, NetPayload};
+    use common::{EthData, EthType, CapMeta, IpData, IpL4, IpcMsg, MacAddr6, NetData, NetPayload};
     use std::net::{IpAddr, Ipv4Addr};
 
     struct Tmp(&'static str);
@@ -178,6 +178,7 @@ mod tests {
                 l4: IpL4::Tcp {
                     src_port: 40000,
                     dst_port: 443,
+                    flags: common::TcpFlags(0x10),
                 },
             }),
         }
@@ -214,8 +215,9 @@ mod tests {
         assert!(matches!(src.state(), LinkState::Waiting));
         assert_eq!(recv_hello(&server), b"hi");
 
+        let meta = CapMeta { seq: 3, ts_us: 4, orig_len: 114 };
         let mut frame = Vec::new();
-        common::net_serde::encode(&sample(), &mut frame).unwrap();
+        common::net_serde::encode_packet(&meta, &sample(), &mut frame).unwrap();
         server.send_to(&frame, &client).unwrap();
 
         let mut out = Vec::new();
@@ -228,7 +230,8 @@ mod tests {
         }
         assert_eq!(out.len(), 1, "frame was not delivered");
         let mut again = Vec::new();
-        common::net_serde::encode(&out[0], &mut again).unwrap();
+        let IpcMsg::Packet { meta, data } = &out[0] else { panic!("expected a packet") };
+        common::net_serde::encode_packet(meta, data, &mut again).unwrap();
         assert_eq!(again, frame);
         assert!(matches!(src.state(), LinkState::Connected { .. }));
 

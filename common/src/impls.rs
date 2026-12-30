@@ -44,8 +44,8 @@ impl IpL4 {
 }
 
 impl IpData {
-    pub fn new_tcp(src: &IpAddr, dst: &IpAddr, payload_len: usize, src_port: u16, dst_port: u16) -> Self {
-        Self { src: *src, dst: *dst, len: payload_len, l4: IpL4::Tcp { src_port, dst_port } }
+    pub fn new_tcp(src: &IpAddr, dst: &IpAddr, payload_len: usize, src_port: u16, dst_port: u16, flags: TcpFlags) -> Self {
+        Self { src: *src, dst: *dst, len: payload_len, l4: IpL4::Tcp { src_port, dst_port, flags } }
     }
     pub fn new_udp(src: &IpAddr, dst: &IpAddr, payload_len: usize, src_port: u16, dst_port: u16) -> Self {
         Self {

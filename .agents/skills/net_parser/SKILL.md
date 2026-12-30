@@ -18,7 +18,7 @@ description: >-
 
 ## Кадр IPC
 
-Тело кадра собирает `common/src/net_serde.rs` (bincode 2, заголовок 16 байт). Новое поле `NetData` должно уложиться в `SER_MAX_FRAME_LEN`. Если размер вырос — поправить константу и тест `cdp_full_is_max_frame`.
+Тело кадра собирает `common/src/net_serde.rs` (bincode 2, заголовок 16 байт). Сообщение — `IpcMsg`: пакет (`CapMeta` и `NetData`) или `ListenerStats`. При смене формата поднять `SER_VERSION`. Новое поле `NetData` должно уложиться в `SER_MAX_FRAME_LEN`. Если размер вырос — поправить константу и тест `cdp_full_is_max_frame`.
 
 ## Как добавить протокол
 

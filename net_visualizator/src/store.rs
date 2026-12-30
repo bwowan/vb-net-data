@@ -1,17 +1,19 @@
-//! Кольцо последних кадров, суммарная статистика и таблица соединений.
+//! Два кольца последних кадров (данные и управляющие), суммарная статистика и таблица соединений.
 //! Статистика и соединения обновляются до кольца: пауза прячет строки, но не счётчики.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 
-use common::{EthType, IpL4, NetData, NetPayload, UdpApp};
+use common::{CapMeta, EthType, IpL4, ListenerStats, NetData, NetPayload, UdpApp};
 use web_time::{Duration, Instant};
 
 use crate::row::{self, Row};
 use crate::source::LinkState;
+use crate::tally::Tally;
 
-/// Сколько последних кадров держит таблица пакетов.
-pub(crate) const RING_CAP: usize = 2000;
+/// Сколько последних кадров данных и управляющих держит окно. Каждое кольцо вытесняет только своё.
+pub(crate) const DATA_CAP: usize = 4000;
+pub(crate) const CONTROL_CAP: usize = 1000;
 /// Верхняя граница карты соединений; сверх — вытесняем самое старое.
 pub(crate) const CONN_CAP: usize = 4096;
 /// Соединение без пакетов дольше этого забывается.
@@ -155,43 +157,59 @@ pub(crate) struct ConnRec {
 
 /// Общее состояние: кольцо строк, статистика, соединения, линк.
 pub struct Store {
-    pub(crate) ring: VecDeque<Row>,
-    /// Монотонный номер кадра для колонки `#` и раскрытия строки.
-    next_seq: u64,
+    /// Отсортировано по `seq`: парсеров несколько, кадры приходят не по порядку.
+    pub(crate) data: VecDeque<Row>,
+    pub(crate) control: VecDeque<Row>,
+    /// Последняя статистика listener. `None` — ещё не приходила.
+    pub(crate) listener: Option<ListenerStats>,
     pub(crate) stats: Stats,
+    pub(crate) tally: Tally,
     pub(crate) conns: HashMap<ConnKey, ConnRec>,
     pub(crate) link: LinkState,
     pub(crate) decode_errors: u64,
 }
 
 impl Store {
+    /// Пустое хранилище: кадров и статистики ещё не было.
     pub fn new() -> Self {
         Self {
-            ring: VecDeque::new(),
-            next_seq: 1,
+            data: VecDeque::new(),
+            control: VecDeque::new(),
+            listener: None,
             stats: Stats::new(),
+            tally: Tally::default(),
             conns: HashMap::new(),
             link: LinkState::Waiting,
             decode_errors: 0,
         }
     }
 
-    /// `keep_row == false` — пауза: кадр учитывается, в кольцо не пишется.
-    pub fn ingest(&mut self, data: NetData, keep_row: bool) {
+    /// `keep_row == false` — пауза: кадр учитывается, в кольца не пишется.
+    pub fn ingest(&mut self, meta: CapMeta, data: NetData, keep_row: bool) {
         self.tick();
         self.stats.add(&data);
+        self.tally.add(&meta, &data);
         self.note_conn(&data);
         if self.conns.len() > CONN_CAP {
             self.evict_conns();
         }
         if keep_row {
-            if self.ring.len() >= RING_CAP {
-                self.ring.pop_front();
-            }
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            self.ring.push_back(Row::from_owned(seq, data));
+            let (ring, cap) = if row::is_control(&data) {
+                (&mut self.control, CONTROL_CAP)
+            } else {
+                (&mut self.data, DATA_CAP)
+            };
+            insert_by_seq(ring, cap, Row::from_owned(meta, data));
         }
+    }
+
+    /// Новый `run_id` — listener перезапущен, `seq` пошёл заново: старые строки убираются.
+    pub fn set_listener(&mut self, stats: ListenerStats) {
+        if self.listener.is_some_and(|old| old.run_id != stats.run_id) {
+            self.data.clear();
+            self.control.clear();
+        }
+        self.listener = Some(stats);
     }
 
     /// Копия состояния источника для строки статуса в UI.
@@ -245,7 +263,7 @@ impl Store {
             return;
         };
         let (proto, sport, dport, app) = match &ip.l4 {
-            IpL4::Tcp { src_port, dst_port } => {
+            IpL4::Tcp { src_port, dst_port, .. } => {
                 (ConnProto::Tcp, *src_port, *dst_port, UdpApp::Other)
             }
             IpL4::Udp {
@@ -282,6 +300,15 @@ impl Store {
         add_side(&mut rec, forward, bytes);
         rec.saw[di] = true;
         self.conns.insert(key, rec);
+    }
+}
+
+/// Опоздавшие отстают на несколько номеров, поэтому место ищется с конца.
+fn insert_by_seq(ring: &mut VecDeque<Row>, cap: usize, row: Row) {
+    let later = ring.iter().rev().take_while(|old| old.seq > row.seq).count();
+    ring.insert(ring.len() - later, row);
+    if ring.len() > cap {
+        ring.pop_front();
     }
 }
 
@@ -330,12 +357,81 @@ mod tests {
     use crate::row::tcp_packet;
     use common::EDirection;
 
-    /// Кольцо держит 2000 последних кадров. Первый вытесняется, номера не переиспользуются.
+    /// Кадр со следующим по порядку номером.
+    fn feed(store: &mut Store, data: NetData, keep_row: bool) {
+        let seq = store.stats.packets + 1;
+        store.ingest(CapMeta { seq, ..Default::default() }, data, keep_row);
+    }
+
+    fn feed_seq(store: &mut Store, seq: u64) {
+        let data = tcp_packet([10, 0, 0, 1], 10, [10, 0, 0, 2], 80, 60, EDirection::Incoming);
+        store.ingest(CapMeta { seq, ..Default::default() }, data, true);
+    }
+
+    fn seqs(store: &Store) -> Vec<u64> {
+        store.data.iter().map(|row| row.seq).collect()
+    }
+
+    /// Кадры от разных парсеров встают по `seq`, а не по приходу.
     #[test]
-    fn ring_keeps_the_last_2000() {
+    fn late_frames_are_put_in_order() {
         let mut store = Store::new();
-        for n in 0..2001 {
-            store.ingest(
+        for seq in [2, 5, 3, 1, 4] {
+            feed_seq(&mut store, seq);
+        }
+        assert_eq!(seqs(&store), [1, 2, 3, 4, 5]);
+    }
+
+    /// В полном кольце кадр старее самого старого не вытесняет более новый.
+    #[test]
+    fn too_late_frame_does_not_evict_newer() {
+        let mut store = Store::new();
+        for seq in 10..10 + DATA_CAP as u64 {
+            feed_seq(&mut store, seq);
+        }
+        feed_seq(&mut store, 1);
+        assert_eq!(store.data.len(), DATA_CAP);
+        assert_eq!(store.data.front().unwrap().seq, 10);
+    }
+
+    /// Поток данных не вытесняет управляющий кадр: у каждого класса своё кольцо.
+    #[test]
+    fn data_does_not_evict_control() {
+        let mut store = Store::new();
+        let mut dns = tcp_packet([10, 0, 0, 1], 40000, [10, 0, 0, 2], 53, 60, EDirection::Outgoing);
+        let NetPayload::Ip(ip) = &mut dns.payload else { unreachable!() };
+        ip.l4 = IpL4::Udp { src_port: 40000, dst_port: 53, app: UdpApp::Dns, msg: None };
+        feed(&mut store, dns, true);
+        for seq in 2..=DATA_CAP as u64 + 10 {
+            feed_seq(&mut store, seq);
+        }
+        assert_eq!(store.data.len(), DATA_CAP);
+        assert_eq!(store.control.len(), 1);
+        assert_eq!(store.control[0].seq, 1);
+    }
+
+    /// Смена `run_id` очищает кольцо. Первая и повторная статистика его не трогает.
+    #[test]
+    fn listener_restart_clears_the_ring() {
+        let mut store = Store::new();
+        let run = |run_id| ListenerStats { run_id, ..Default::default() };
+        feed_seq(&mut store, 100);
+        store.set_listener(run(1));
+        store.set_listener(run(1));
+        assert_eq!(seqs(&store), [100]);
+        store.set_listener(run(2));
+        feed_seq(&mut store, 1);
+        assert_eq!(seqs(&store), [1]);
+        assert_eq!(store.stats.packets, 2);
+    }
+
+    /// Кольцо держит 4000 последних кадров. Первый вытесняется, номера не переиспользуются.
+    #[test]
+    fn ring_keeps_the_last_4000() {
+        let mut store = Store::new();
+        for n in 0..DATA_CAP as u64 + 1 {
+            feed(
+                &mut store,
                 tcp_packet(
                     [10, 0, 0, 1],
                     10,
@@ -348,16 +444,17 @@ mod tests {
             );
             let _ = n;
         }
-        assert_eq!(store.ring.len(), RING_CAP);
-        assert_eq!(store.ring.front().unwrap().seq, 2);
-        assert_eq!(store.ring.back().unwrap().seq, 2001);
+        assert_eq!(store.data.len(), DATA_CAP);
+        assert_eq!(store.data.front().unwrap().seq, 2);
+        assert_eq!(store.data.back().unwrap().seq, DATA_CAP as u64 + 1);
     }
 
     /// Оба направления TCP — одно соединение, байты не смешиваются.
     #[test]
     fn both_directions_share_one_connection() {
         let mut store = Store::new();
-        store.ingest(
+        feed(
+            &mut store,
             tcp_packet(
                 [10, 0, 0, 1],
                 10,
@@ -368,7 +465,8 @@ mod tests {
             ),
             true,
         );
-        store.ingest(
+        feed(
+            &mut store,
             tcp_packet(
                 [10, 0, 0, 2],
                 80,
@@ -394,7 +492,8 @@ mod tests {
     #[test]
     fn idle_connection_is_evicted() {
         let mut store = Store::new();
-        store.ingest(
+        feed(
+            &mut store,
             tcp_packet(
                 [10, 0, 0, 1],
                 1,
@@ -405,7 +504,8 @@ mod tests {
             ),
             false,
         );
-        store.ingest(
+        feed(
+            &mut store,
             tcp_packet(
                 [10, 0, 0, 1],
                 2,
@@ -435,7 +535,8 @@ mod tests {
     fn connection_cap_evicts_the_oldest() {
         let mut store = Store::new();
         for port in 0..CONN_CAP as u16 {
-            store.ingest(
+            feed(
+                &mut store,
                 tcp_packet(
                     [10, 0, 0, 1],
                     port,
@@ -457,7 +558,8 @@ mod tests {
         )
         .0;
         store.conns.get_mut(&oldest).unwrap().last = Instant::now() - Duration::from_secs(5);
-        store.ingest(
+        feed(
+            &mut store,
             tcp_packet([10, 1, 0, 1], 9, [10, 1, 0, 2], 9, 10, EDirection::Incoming),
             false,
         );
@@ -469,7 +571,8 @@ mod tests {
     #[test]
     fn pause_skips_the_ring() {
         let mut store = Store::new();
-        store.ingest(
+        feed(
+            &mut store,
             tcp_packet(
                 [10, 0, 0, 1],
                 10,
@@ -480,7 +583,7 @@ mod tests {
             ),
             false,
         );
-        assert!(store.ring.is_empty());
+        assert!(store.data.is_empty());
         assert_eq!(store.stats.packets, 1);
         assert_eq!(store.conns.len(), 1);
     }

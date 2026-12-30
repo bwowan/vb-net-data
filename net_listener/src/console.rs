@@ -961,7 +961,7 @@ impl Model {
         let NetPayload::Ip(ip) = &data.payload else {
             return;
         };
-        let IpL4::Tcp { src_port, dst_port } = &ip.l4 else {
+        let IpL4::Tcp { src_port, dst_port, .. } = &ip.l4 else {
             return;
         };
         let key = flow_key(ip.src, *src_port, ip.dst, *dst_port);
@@ -1599,7 +1599,7 @@ mod tests {
                 src: IpAddr::V4(Ipv4Addr::from(src)),
                 dst: IpAddr::V4(Ipv4Addr::from(dst)),
                 len: 100,
-                l4: IpL4::Tcp { src_port: sport, dst_port: dport },
+                l4: IpL4::Tcp { src_port: sport, dst_port: dport, flags: common::TcpFlags(0x10) },
             }),
             EthType::Ipv4,
             EDirection::Incoming,
@@ -1661,7 +1661,7 @@ mod tests {
                 src: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
                 dst: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
                 len: 40,
-                l4: IpL4::Tcp { src_port: 80, dst_port: 10 },
+                l4: IpL4::Tcp { src_port: 80, dst_port: 10, flags: common::TcpFlags(0x10) },
             }),
             EthType::Ipv4,
             EDirection::Outgoing,

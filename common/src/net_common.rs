@@ -11,6 +11,50 @@ pub struct CapData {
     pub data    : Vec<u8>,
 }
 
+/// Что известно о кадре в момент захвата. Идёт рядом с `NetData`, а не внутри него.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CapMeta {
+    pub seq     : u64, // Номер кадра от pcap, с единицы. Растёт и на потерянных кадрах, поэтому пропуск в номерах — потеря.
+    pub ts_us   : i64, // Время захвата: микросекунды от UNIX-эпохи.
+    pub orig_len: u32, // Длина кадра на проводе.
+}
+
+/// Счётчики `net_listener` с его запуска. Все накопительные.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ListenerStats {
+    pub run_id      : u64, // Номер запуска. Сменился — `seq` начался заново.
+    pub captured    : u64, // Кадры, полученные от pcap.
+    pub kernel_lost : u64, // Потеряны в ядре: кольцо libpcap было полным.
+    pub capture_lost: u64, // Потеряны захватом: пустой пул или полный канал к парсеру.
+    pub parse_errors: u64, // Не разобраны парсером.
+    pub ipc_lagged  : u64, // Отправка отстала, broadcast затёр кадры.
+    pub ipc_lost    : u64, // Не ушли получателю: его сокет полон.
+}
+
+impl ListenerStats {
+    /// Сколько кадров потеряно по дороге. Ошибки разбора — не потеря.
+    pub fn lost(&self) -> u64 {
+        self.kernel_lost + self.capture_lost + self.ipc_lagged + self.ipc_lost
+    }
+}
+
+/// Одно сообщение от `net_listener`.
+#[allow(clippy::large_enum_variant)] // `NetData` хранится на месте, `Box` дал бы аллокацию на каждый кадр.
+#[derive(Clone, Serialize, Deserialize)]
+pub enum IpcMsg {
+    Packet { meta: CapMeta, data: NetData },
+    Stats(ListenerStats),
+}
+
+/// DNS, DHCP, NBNS, DHCPv6, SSDP, mDNS, LLMNR.
+const CONTROL_UDP_PORTS: [u16; 9] = [53, 67, 68, 137, 546, 547, 1900, 5353, 5355];
+
+/// Служебный UDP — по порту с любой стороны. Одно правило для брони в `net_listener`
+/// и для вкладки Control в окне.
+pub fn is_control_udp(src_port: u16, dst_port: u16) -> bool {
+    CONTROL_UDP_PORTS.contains(&src_port) || CONTROL_UDP_PORTS.contains(&dst_port)
+}
+
 pub const MAC_ADDRESS_LEN6:usize = 6;
 /// 48-битный MAC (Ethernet). Сравнивается с адресом своего интерфейса, чтобы выставить направление.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -476,17 +520,17 @@ pub enum Icmp4Type {
 /// Разобранное ICMPv4-сообщение. Вложенная исходная дейтаграмма и список адресов RA не читаются.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Icmp4Data {
-    EchoRequest { id: u16, seq: u16 },
-    EchoReply   { id: u16, seq: u16 },
-    DestUnreach { code: u8, mtu: Option<u16> },
-    TimeExceeded { code: u8 },
-    ParamProblem { code: u8, pointer: u8 },
-    Redirect { code: u8, gateway: Ipv4Addr },
-    Timestamp { id: u16, seq: u16, originate: u32, receive: u32, transmit: u32 },
-    TimestampReply { id: u16, seq: u16, originate: u32, receive: u32, transmit: u32 },
+    EchoRequest         { id: u16, seq: u16 },
+    EchoReply           { id: u16, seq: u16 },
+    DestUnreach         { code: u8, mtu: Option<u16> },
+    TimeExceeded        { code: u8 },
+    ParamProblem        { code: u8, pointer: u8 },
+    Redirect            { code: u8, gateway: Ipv4Addr },
+    Timestamp           { id: u16, seq: u16, originate: u32, receive: u32, transmit: u32 },
+    TimestampReply      { id: u16, seq: u16, originate: u32, receive: u32, transmit: u32 },
     RouterAdvertisement { num_addrs: u8, addr_entry_size: u8, lifetime: u16 },
     RouterSolicitation,
-    Unknown { type_u8: u8, code: u8 },
+    Unknown             { type_u8: u8, code: u8 },
 }
 
 // ── ICMPv6 (RFC 4443, NDP RFC 4861, MLD RFC 2710/3810) ──────────────────────
@@ -696,10 +740,14 @@ pub enum EDirection {
     Multicast,
 }
 
+/// Флаги TCP: байт 13 заголовка как есть. Печатаются как `SYN ACK`.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TcpFlags(pub u8);
+
 /// Транспорт одного IP-пакета. Порты есть только у TCP и UDP.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum IpL4 {
-    Tcp   { src_port: u16, dst_port: u16 },
+    Tcp   { src_port: u16, dst_port: u16, flags: TcpFlags },
     Udp   { src_port: u16, dst_port: u16, app: UdpApp, msg: Option<UdpMsg> },
     Igmp  (IgmpData),
     Icmp4 (Icmp4Data),

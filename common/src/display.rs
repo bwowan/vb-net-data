@@ -36,6 +36,27 @@ impl fmt::Display for EthType {
     }
 }
 
+/// Поднятые флаги через пробел, в привычном порядке: `SYN ACK`. Ни одного — `none`.
+impl fmt::Display for TcpFlags {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const NAMES: [(u8, &str); 8] = [
+            (0x02, "SYN"), (0x01, "FIN"), (0x04, "RST"), (0x08, "PSH"),
+            (0x10, "ACK"), (0x20, "URG"), (0x40, "ECE"), (0x80, "CWR"),
+        ];
+        if self.0 == 0 {
+            return write!(f, "none");
+        }
+        let mut sep = "";
+        for (bit, name) in NAMES {
+            if self.0 & bit != 0 {
+                write!(f, "{sep}{name}")?;
+                sep = " ";
+            }
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for IpType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -547,9 +568,9 @@ impl fmt::Display for IpData {
                 _ => write!(f, "IP[UDP/{}({}bytes), src:{}:{} --> dst:{}:{}]",
                     app, self.len, self.src, src_port, self.dst, dst_port),
             },
-            IpL4::Tcp { src_port, dst_port } => write!(
-                f, "IP[{}({}bytes), src:{}:{} --> dst:{}:{}]",
-                IpType::Tcp, self.len, self.src, src_port, self.dst, dst_port
+            IpL4::Tcp { src_port, dst_port, flags } => write!(
+                f, "IP[{}({}bytes), src:{}:{} --> dst:{}:{}, flags:{}]",
+                IpType::Tcp, self.len, self.src, src_port, self.dst, dst_port, flags
             ),
             IpL4::Udp { src_port, dst_port, .. } => write!(
                 f, "IP[{}({}bytes), src:{}:{} --> dst:{}:{}]",

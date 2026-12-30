@@ -21,7 +21,8 @@ pub fn get_mac_address(device_name: &str) -> Option<common::MacAddr6> {
 pub async fn run(own_mac      : common::MacAddr6,
                  receiver     : flume::Receiver<mempool::PoolSlot<common::NetData>>,
                  sender       : tokio::sync::broadcast::Sender<mempool::PoolSlot<common::NetData>>,
-                 shutdown_flag: sync::Arc<sync::atomic::AtomicBool>)
+                 shutdown_flag: sync::Arc<sync::atomic::AtomicBool>,
+                 counters     : sync::Arc<crate::counters::Counters>)
 {
     info!("PARSER: enter parsing");
     while !receiver.is_disconnected() && !shutdown_flag.load(Ordering::Relaxed) {
@@ -41,6 +42,7 @@ pub async fn run(own_mac      : common::MacAddr6,
                         let _ = sender.send(slot);
                     }
                     Err(e) => {
+                        counters.parse_errors.fetch_add(1, Ordering::Relaxed);
                         eprintln!("[parser] {e:?}");
                     }
                 }
@@ -276,7 +278,8 @@ fn parse_l4(
             let (tcp, _) = etherparse::TcpHeader::from_slice(payload)
                 .map_err(|_| common::ParseError::Tcp_Broken { len: payload.len(), src: *src, dst: *dst })?;
             Ok(common::IpData::new_tcp(src, dst, payload.len(),
-                                         tcp.source_port, tcp.destination_port))
+                                         tcp.source_port, tcp.destination_port,
+                                         common::TcpFlags(payload[13]))) // заголовок не короче 20 байт, проверил etherparse
         }
         etherparse::IpNumber::UDP => {
             let (udp, rest) = etherparse::UdpHeader::from_slice(payload)
@@ -2293,6 +2296,22 @@ mod tests {
         }
     }
 
+    /// Флаги TCP сохраняются байтом заголовка и печатаются по именам.
+    #[test]
+    fn tcp_flags_are_kept() {
+        let mut tcp = tcp_header(40000, 443);
+        tcp.syn = true;
+        tcp.ack = true;
+        let (src, dst) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
+        let Ok(data) = parse_l4(&tcp.to_bytes(), &src, &dst, etherparse::IpNumber::TCP) else {
+            panic!("tcp header must parse");
+        };
+        let common::IpL4::Tcp { flags, .. } = data.l4 else { panic!("expected TCP") };
+        assert_eq!(flags, common::TcpFlags(0x12));
+        assert_eq!(flags.to_string(), "SYN ACK");
+        assert_eq!(common::TcpFlags(0).to_string(), "none");
+    }
+
     fn tcp_header(src_port: u16, dst_port: u16) -> etherparse::TcpHeader {
         etherparse::TcpHeader::new(src_port, dst_port, 1, 1024)
     }
@@ -2360,7 +2379,7 @@ mod tests {
 
         let data = expect_ip(parse_ipv4(&packet));
         match data.l4 {
-            common::IpL4::Tcp { src_port: 40000, dst_port: 443 } => {}
+            common::IpL4::Tcp { src_port: 40000, dst_port: 443, .. } => {}
             other => panic!("expected TCP ports, got {other:?}"),
         }
         assert_eq!(data.len, 20);
@@ -2381,7 +2400,7 @@ mod tests {
 
         let data = expect_ip(parse_ipv4(&packet));
         match data.l4 {
-            common::IpL4::Tcp { src_port: 1234, dst_port: 80 } => {}
+            common::IpL4::Tcp { src_port: 1234, dst_port: 80, .. } => {}
             other => panic!("expected TCP ports, got {other:?}"),
         }
         assert_eq!(data.len, 20);
@@ -2413,7 +2432,7 @@ mod tests {
 
         let data = expect_ip(parse_ipv6(&packet));
         match data.l4 {
-            common::IpL4::Tcp { src_port: 50000, dst_port: 443 } => {}
+            common::IpL4::Tcp { src_port: 50000, dst_port: 443, .. } => {}
             other => panic!("expected TCP ports, got {other:?}"),
         }
         assert_eq!(data.len, 20);
@@ -2476,7 +2495,7 @@ mod tests {
 
         let data = expect_ip(parse_ipv6(&packet));
         match data.l4 {
-            common::IpL4::Tcp { src_port: 50000, dst_port: 443 } => {}
+            common::IpL4::Tcp { src_port: 50000, dst_port: 443, .. } => {}
             other => panic!("expected TCP ports, got {other:?}"),
         }
         assert_eq!(data.len, 30);
@@ -2510,7 +2529,7 @@ mod tests {
 
         let data = expect_ip(parse_ipv6(&packet));
         match data.l4 {
-            common::IpL4::Tcp { src_port: 50000, dst_port: 443 } => {}
+            common::IpL4::Tcp { src_port: 50000, dst_port: 443, .. } => {}
             other => panic!("expected TCP ports, got {other:?}"),
         }
         assert_eq!(data.len, 20);

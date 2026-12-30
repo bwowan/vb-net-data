@@ -1,0 +1,5 @@
+# Сборка идёт на stable из rustup: egui 0.37 требует Rust 1.95, а пакет Ubuntu старше.
+[toolchain]
+channel = "stable"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

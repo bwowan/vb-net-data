@@ -3,8 +3,9 @@
 use std::net::IpAddr;
 
 use common::{
-    CiscoData, EDirection, EthType, IpL4, NetData, NetPayload, ParseError, UdpApp, UdpMsg,
+    CapMeta, CiscoData, EDirection, EthType, IpL4, NetData, NetPayload, ParseError, UdpApp, UdpMsg,
 };
+#[cfg(target_os = "linux")]
 use web_time::{SystemTime, UNIX_EPOCH};
 
 /// Индекс совпадает с `Filter::dir` и `ConnRec::saw`.
@@ -26,10 +27,26 @@ pub(crate) fn packet_len(data: &NetData) -> u64 {
     }
 }
 
+/// Управляющий кадр — вкладка Control, остальное — Data. Классы те же, что у `classify.rs`
+/// в `net_listener`: не IP, ICMP, ICMPv6, IGMP и служебный UDP — управляющие.
+pub(crate) fn is_control(data: &NetData) -> bool {
+    match &data.payload {
+        NetPayload::Ip(ip) => match &ip.l4 {
+            IpL4::Icmp4(_) | IpL4::Icmp6(_) | IpL4::Igmp(_) => true,
+            IpL4::Udp { src_port, dst_port, .. } => common::is_control_udp(*src_port, *dst_port),
+            IpL4::Tcp { .. } | IpL4::Esp(_) | IpL4::Other(_) => false,
+        },
+        _ => true,
+    }
+}
+
 /// Готовая строка таблицы + исходный `NetData` для раскрытия.
 pub(crate) struct Row {
+    /// Номер кадра при захвате. Пропуск — кадр потерян или не разобран.
     pub(crate) seq: u64,
-    /// Местное время приёма (`HH:MM:SS.mmm`).
+    /// Длина кадра на проводе, с заголовком Ethernet.
+    pub(crate) orig_len: u32,
+    /// Местное время захвата (`HH:MM:SS.mmm`).
     pub(crate) time: String,
     pub(crate) dir: String,
     pub(crate) l2: String,
@@ -44,13 +61,14 @@ pub(crate) struct Row {
 
 impl Row {
     /// Собирает колонки один раз при приёме кадра.
-    pub(crate) fn from_owned(seq: u64, data: NetData) -> Self {
+    pub(crate) fn from_owned(meta: CapMeta, data: NetData) -> Self {
         let (l2, src, dst, proto, info) = columns(&data);
         let len = packet_len(&data);
         let dir = data.eth.dir.to_string();
         Self {
-            seq,
-            time: format_local(SystemTime::now()),
+            seq: meta.seq,
+            orig_len: meta.orig_len,
+            time: format_local(meta.ts_us),
             dir,
             l2,
             src,
@@ -71,7 +89,7 @@ fn columns(data: &NetData) -> (String, String, String, String, String) {
 }
 
 /// Колонка L2: по payload, не только по EtherType.
-fn l2_label(data: &NetData) -> &'static str {
+pub(crate) fn l2_label(data: &NetData) -> &'static str {
     match &data.payload {
         NetPayload::Ip(_) => match data.eth.prot {
             EthType::Ipv6 => "IPv6",
@@ -94,7 +112,7 @@ fn l2_label(data: &NetData) -> &'static str {
 fn endpoints(data: &NetData) -> (String, String) {
     match &data.payload {
         NetPayload::Ip(ip) => match &ip.l4 {
-            IpL4::Tcp { src_port, dst_port }
+            IpL4::Tcp { src_port, dst_port, .. }
             | IpL4::Udp {
                 src_port, dst_port, ..
             } => (
@@ -129,7 +147,7 @@ fn error_ips(err: &ParseError) -> Option<(String, String)> {
 }
 
 /// Колонка Proto: TCP, UDP/DNS, ICMPv6, CDP…
-fn proto_label(data: &NetData) -> String {
+pub(crate) fn proto_label(data: &NetData) -> String {
     match &data.payload {
         NetPayload::Ip(ip) => match &ip.l4 {
             IpL4::Tcp { .. } => "TCP".to_string(),
@@ -177,7 +195,8 @@ fn info_label(data: &NetData) -> String {
             IpL4::Icmp6(m) => m.to_string(),
             IpL4::Igmp(m) => m.to_string(),
             IpL4::Esp(m) => m.to_string(),
-            IpL4::Tcp { .. } | IpL4::Other(_) => String::new(),
+            IpL4::Tcp { flags, .. } => flags.to_string(),
+            IpL4::Other(_) => String::new(),
         },
         NetPayload::Arp(a) => a.to_string(),
         NetPayload::Mpls(m) => m.to_string(),
@@ -265,10 +284,9 @@ fn first_line(text: &str) -> String {
 }
 
 /// Местное время суток. Смещение кэшируется: `localtime_r` на каждый кадр не нужен.
-fn format_local(t: SystemTime) -> String {
-    let ms = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    let secs = (ms / 1000) as i64 + local_offset_secs();
-    let millis = (ms % 1000) as u64;
+fn format_local(ts_us: i64) -> String {
+    let secs = ts_us.div_euclid(1_000_000) + local_offset_secs();
+    let millis = ts_us.rem_euclid(1_000_000) / 1000;
     let tod = secs.rem_euclid(86_400) as u64;
     format!(
         "{:02}:{:02}:{:02}.{:03}",
@@ -350,6 +368,7 @@ pub(crate) fn tcp_packet(
             l4: IpL4::Tcp {
                 src_port: sport,
                 dst_port: dport,
+                flags: common::TcpFlags(0x12),
             },
         }),
     }
@@ -363,7 +382,7 @@ mod tests {
     #[test]
     fn tcp_columns_show_ports() {
         let row = Row::from_owned(
-            7,
+            CapMeta { seq: 7, ts_us: 1_700_000_000_123_456, orig_len: 114 },
             tcp_packet(
                 [10, 0, 0, 1],
                 40000,
@@ -380,6 +399,10 @@ mod tests {
         assert_eq!(row.l2, "IPv4");
         assert_eq!(row.len, 100);
         assert_eq!(row.dir, "-->");
+        // Время берётся из захвата; от местной зоны секунды и миллисекунды не зависят.
         assert_eq!(row.time.len(), 12);
+        assert!(row.time.ends_with(":20.123"), "{}", row.time);
+        assert_eq!(row.info, "SYN ACK");
+        assert_eq!(row.orig_len, 114);
     }
 }

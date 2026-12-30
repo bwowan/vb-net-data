@@ -13,9 +13,11 @@ capture::run (поток ОС, pcap)
       → ipc_sender::run (поток ОС, Unix datagram)
 ```
 
-N = `cores / 3`, либо 1, если ядер меньше 4. Слоты берёт `MemPool<NetData, 1024>`. Сырой кадр в слоте обрезается до `PACKET_BUF_KEEP` (4096). Канал захвата — половина пула. Полный канал или пустой пул — кадр теряется, захват не блокируется. `statistic.rs` не запускается.
+N = `cores / 3`, либо 1, если ядер меньше 4. Слоты берёт `MemPool<NetData, 1024>`. Сырой кадр в слоте обрезается до `PACKET_BUF_KEEP` (4096). Канал захвата вмещает весь пул, ограничивают только слоты. До взятия слота `classify.rs` окрашивает кадр (`SlotClass`): `Control` — не IP, ICMP, ICMPv6, IGMP и служебный UDP (DNS, DHCP, NBNS, mDNS, LLMNR, SSDP); остальное, включая VLAN и фрагменты, — `Data`. Кадр `Data` отбрасывается, когда занято 90% пула (`CONTROL_RESERVE_PERCENT`), `Control` — только при пустом пуле. Потери управляющих пишутся в лог отдельно, в IPC они входят в общий `capture_lost`. Захват не блокируется. `statistic.rs` не запускается.
 
-Сокет: `/tmpu/net_listener_stats2.sock`. Кадры идут после первой датаграммы от получателя. Лог: `/tmpu/net_listener.log`.
+Рядом с `NetData` в слоте лежит `CapMeta`: `seq` (номер от pcap, растёт и на потерянных кадрах), `ts_us` (время захвата), `orig_len`. Порядок кадров определяет `seq`, а не время: парсеров несколько, и часы могут скакнуть. Счётчики потерь — `src/counters.rs`, все накопительные.
+
+Сокет: `/tmpu/net_listener_stats2.sock`. Кадры идут после первой датаграммы от получателя. Сообщение — `common::IpcMsg`: пакет или `ListenerStats` раз в секунду. На каждое приветствие первой уходит статистика: по `run_id` получатель узнаёт о перезапуске раньше, чем увидит `seq`, начатый заново. Меняется формат — поднять `SER_VERSION` и пересобрать обе программы. Лог: `/tmpu/net_listener.log`.
 
 Сборка пишет в `/tmpu/NetData` (`.cargo/config.toml`).
 
@@ -40,7 +42,7 @@ sudo setcap cap_net_raw,cap_net_admin=eip /tmpu/NetData/debug/net_listener
 
 `NetPayload` — содержимое Ethernet (Ip, Arp, Mpls, Lldp, …). IGMP и ICMPv6 — внутри IP, не отдельные варианты `NetPayload`.
 
-`IpData` больше не `Copy`. Транспорт — одно поле `l4: IpL4` (адреса и `len` снаружи). Порты только у `Tcp` и `Udp`.
+`IpData` больше не `Copy`. Транспорт — одно поле `l4: IpL4` (адреса и `len` снаружи). Порты только у `Tcp` и `Udp`. У `Tcp` ещё `flags: TcpFlags` — байт 13 заголовка; `seq`, `ack` и `window` не сохраняются.
 
 Новое поле в `NetData` должно уложиться в `common::net_serde::SER_MAX_FRAME_LEN` (тест `cdp_full_is_max_frame`).
 
@@ -75,4 +77,4 @@ ICMPv4: Echo, Dest Unreach, Redirect, Time Exceeded, Parameter Problem и Timest
 
 ## Проверки
 
-`cargo test --bin net_listener` из этого каталога. Тесты в `src/parser.rs`, у каждого `#[test]` есть `///`.
+`cargo test --bin net_listener` из этого каталога. Всё сразу — `cargo test --workspace`. Toolchain — stable из rustup (`rust-toolchain.toml`); `/usr/bin/cargo` из пакета Ubuntu старше нужных 1.95, поэтому `~/.cargo/bin` должен стоять в PATH раньше. Тесты в `src/parser.rs`, у каждого `#[test]` есть `///`.

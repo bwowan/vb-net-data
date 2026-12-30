@@ -4,6 +4,10 @@ A Rust project for network packet capture and visualization consisting of two ap
 - `net_listener`: captures packets, parses them, shows a terminal UI, and sends `NetData` frames on a Unix datagram socket
 - `net_visualizator`: native egui window that reads those frames
 
+Русская версия: [README_RU.md](README_RU.md).
+
+Version 2.0.0, see [CHANGELOG.md](CHANGELOG.md) (in Russian). Rust 1.95 or newer is required (`rust-toolchain.toml` selects rustup stable).
+
 ## Protocols parsed by `net_listener`
 
 The capture loop hands each frame to the parser. Ethernet II is dispatched by EtherType. Frames with a length field (≤ 0x05DC) are read as LLC/SNAP. Inside IPv4 and IPv6, one L4 protocol is stored on the packet.
@@ -33,7 +37,7 @@ Other Cisco SNAP ids (CGMP, VTP, DTP, PAgP, PVST+, UDLD) and any other OUI are r
 
 | Protocol | What is kept |
 |---|---|
-| TCP | Source and destination ports. |
+| TCP | Source and destination ports, flags. |
 | UDP | Ports, plus an application label taken from either port. The more specific label wins: DHCP / DHCPv6 / mDNS / SSDP, then DNS / LLMNR / NBNS / NTP, then QUIC / WireGuard / ESP-over-UDP. |
 | ICMPv4 | Echo (id, sequence), Destination Unreachable (code, and next-hop MTU when the code is 4), Time Exceeded, Parameter Problem, Redirect (code and gateway), Timestamp, Router Advertisement / Solicitation. The embedded original datagram and the RA address list are not read. |
 | ICMPv6 | Echo, Destination Unreachable, Packet Too Big, Time Exceeded, Parameter Problem, NDP (Router Solicitation/Advertisement, Neighbor Solicitation/Advertisement, Redirect), MLD Query/Report/Done, and MLDv2 Report. Neighbor Solicitation keeps the source link-layer address, Neighbor Advertisement the target one. A Router Advertisement also keeps up to four prefixes, up to four RDNSS addresses, the first DNSSL domain, and the MTU. Prefix L/A flags and lifetimes are not read. Other NDP options and MLDv2 records are not read. |
@@ -70,6 +74,26 @@ Still unread inside messages that are already recognized:
 - QUIC beyond the port label.
 
 Checksums, fragment reassembly, AH, GRE, and SCTP are not implemented.
+
+## What `net_visualizator` shows
+
+| Tab | Contents |
+|---|---|
+| Data | Data frames: TCP, other UDP, ESP and the rest. Up to 4000 rows. |
+| Control | Non-IP, ICMP, ICMPv6, IGMP and service UDP (DNS, DHCP, NBNS, mDNS, LLMNR, SSDP). Up to 1000 rows. |
+| Connections | TCP and UDP connections with packets and bytes in each direction. |
+| MAC, IP | Addresses with packets sent and received, and bytes. |
+| ARP | IPv4 ↔ MAC pairs. An IP seen with two different MACs is highlighted. |
+| Protocols | Packets and bytes per L2 and L4 protocol. |
+| Network | Traffic graph by IP (this host in the center) or by MAC (star around the gateway, group addresses on top). Line width shows the last 10 seconds or the total. |
+
+Tabs are added with `+`, renamed and closed with the right mouse button. The bottom bar shows totals and the losses reported by `net_listener`.
+
+On an ordinary host behind a switch only its own and broadcast traffic is visible.
+
+## Losses and queues
+
+A frame is classified as control or data before it is parsed. 10% of the 1024 pool slots are reserved for control frames, so under load data is dropped first. Frame numbers advance on lost frames too, so a loss shows up as a gap.
 
 ## Prerequisites
 
@@ -128,6 +152,18 @@ cargo build --release --bin net_visualizator
 
 `net_listener` needs the libpcap development package (see Prerequisites). The GUI binary only needs a normal Rust toolchain.
 
+### Release archive
+
+```bash
+cargo build --release --workspace
+```
+
+The binaries are in `/tmpu/NetData/release/`. The release archive holds the same two files; after unpacking, `net_listener` needs capabilities:
+
+```bash
+sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
+```
+
 ### WASM
 
 `net_listener` does not build for WASM: it needs libpcap and a raw socket.
@@ -184,7 +220,7 @@ cargo run --bin net_visualizator -- \
   --socket /tmpu/net_visualizator.sock
 ```
 
-Either process can start first. The visualizer binds `/tmpu/net_visualizator.sock` and sends a hello to `/tmpu/net_listener_stats2.sock` once a second until frames arrive. The listener binds its own socket and sends frames to whoever sent that hello.
+Either process can start first. The visualizer binds `/tmpu/net_visualizator.sock` and sends a hello to `/tmpu/net_listener_stats2.sock` once a second until frames arrive. The listener binds its own socket and sends frames to whoever sent that hello. Once a second it also sends capture and loss counters, shown at the bottom of the window. Both programs must be built from the same version: the frame format is checked strictly.
 
 Logs: `/tmpu/net_listener.log`, `/tmpu/net_visualizator.log`.
 

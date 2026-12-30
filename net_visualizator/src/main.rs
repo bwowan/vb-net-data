@@ -17,11 +17,13 @@ const BATCH_WAIT: Duration = Duration::from_millis(20); // или сколько
 const LINK_EVERY: Duration = Duration::from_millis(100); // даже без кадров раз в это время обновляем линк в Store
 const IDLE_SLEEP: Duration = Duration::from_millis(2); // пауза при пустом `poll`, как у `ipc_sender`
 
+/// Параметры командной строки.
 struct Args {
     listener: String, // путь сокета `net_listener`
     socket: String,   // путь, который биндим сами
 }
 
+/// Открывает сокет, запускает поток приёма и окно.
 fn main() -> Result<()> {
     let args = parse_args()?;
     init_log()?;
@@ -48,6 +50,8 @@ fn main() -> Result<()> {
     let app_paused   = Arc::clone(&paused);
     let app_shutdown = Arc::clone(&shutdown);
     let listener = args.listener.clone();
+    // `eframe` — обёртка вокруг egui: создаёт окно ОС и крутит цикл событий.
+    // `NativeOptions` — настройки окна: размер, заголовок, развёрнуто ли.
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -55,6 +59,8 @@ fn main() -> Result<()> {
             .with_title("Net Visualizator"),
         ..Default::default()
     };
+    // Запускает окно и не возвращается, пока его не закроют. Замыкание один раз создаёт `App`;
+    // дальше `eframe` сам вызывает `App::ui` на каждый кадр (см. `app.rs`).
     let run = eframe::run_native(
         "net_visualizator",
         native,
@@ -98,8 +104,11 @@ fn receive(
             let mut guard = store.lock().unwrap_or_else(|err| err.into_inner());
             // Пауза: статистика и соединения растут, кольцо не пишется.
             let keep = !paused.load(Ordering::Relaxed);
-            for data in batch.drain(..) {
-                guard.ingest(data, keep);
+            for msg in batch.drain(..) {
+                match msg {
+                    common::IpcMsg::Packet { meta, data } => guard.ingest(meta, data, keep),
+                    common::IpcMsg::Stats(stats) => guard.set_listener(stats),
+                }
             }
             guard.tick();
             guard.evict_conns();
@@ -130,6 +139,7 @@ fn init_log() -> Result<()> {
     Ok(())
 }
 
+/// `--listener` и `--socket`; без них берутся пути по умолчанию.
 fn parse_args() -> Result<Args> {
     let mut listener = DEFAULT_LISTENER.to_string();
     let mut socket = DEFAULT_SOCKET.to_string();
@@ -159,6 +169,7 @@ fn parse_args() -> Result<Args> {
     Ok(Args { listener, socket })
 }
 
+/// Справка по параметрам.
 fn usage() {
     eprintln!(
         "\
