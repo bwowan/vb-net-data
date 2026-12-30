@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "bincode",
  "heapless",
@@ -2379,7 +2379,7 @@ dependencies = [
 
 [[package]]
 name = "net_listener"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "common",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "net_visualizator"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "common",

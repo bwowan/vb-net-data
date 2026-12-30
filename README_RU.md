@@ -7,7 +7,7 @@
 
 Английская версия: [README.md](README.md).
 
-Версия 2.0.0. Что изменилось — в [CHANGELOG.md](CHANGELOG.md). Нужен Rust 1.95 или новее (`rust-toolchain.toml` берёт stable из rustup).
+Версия 2.1.0. Что изменилось — в [CHANGELOG.md](CHANGELOG.md). Нужен Rust 1.95 или новее (`rust-toolchain.toml` берёт stable из rustup).
 
 ## Что разбирает `net_listener`
 
@@ -185,10 +185,18 @@ cargo build --release --bin net_visualizator
 cargo build --release --workspace
 ```
 
-Готовые бинарники — в `/tmpu/NetData/release/`. В архиве релиза лежат те же два файла; `net_listener` после распаковки нужны права:
+Готовые бинарники — в `/tmpu/NetData/release/`. В архиве релиза лежат те же два файла и собранная веб-страница `web/`; `net_listener` после распаковки нужны права:
 
 ```bash
 sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
+```
+
+Страница из архива запускается без `trunk`, любым сервером статики на этой же машине:
+
+```bash
+./net_listener --web
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web     # во втором терминале
+xdg-open "$(cat $XDG_RUNTIME_DIR/netdata-web.url)"               # в третьем
 ```
 
 ### WASM

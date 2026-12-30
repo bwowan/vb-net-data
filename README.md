@@ -6,7 +6,7 @@ A Rust project for network packet capture and visualization consisting of two ap
 
 Русская версия: [README_RU.md](README_RU.md).
 
-Version 2.0.0, see [CHANGELOG.md](CHANGELOG.md) (in Russian). Rust 1.95 or newer is required (`rust-toolchain.toml` selects rustup stable).
+Version 2.1.0, see [CHANGELOG.md](CHANGELOG.md) (in Russian). Rust 1.95 or newer is required (`rust-toolchain.toml` selects rustup stable).
 
 ## Protocols parsed by `net_listener`
 
@@ -184,10 +184,18 @@ cargo build --release --bin net_visualizator
 cargo build --release --workspace
 ```
 
-The binaries are in `/tmpu/NetData/release/`. The release archive holds the same two files; after unpacking, `net_listener` needs capabilities:
+The binaries are in `/tmpu/NetData/release/`. The release archive holds the same two files and the built web page in `web/`; after unpacking, `net_listener` needs capabilities:
 
 ```bash
 sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
+```
+
+The page from the archive needs no `trunk`, any static server on the same machine will do:
+
+```bash
+./net_listener --web
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web     # second terminal
+xdg-open "$(cat $XDG_RUNTIME_DIR/netdata-web.url)"               # third terminal
 ```
 
 ### WASM
