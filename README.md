@@ -180,23 +180,41 @@ cargo build --release --bin net_visualizator
 
 ### Release archive
 
-```bash
-cargo build --release --workspace
-```
+Download the archive and its `.sha256` file from [Releases](https://github.com/bwowan/vb-net-data/releases). Linux x86_64 is required, with glibc 2.39 or newer for `net_listener` and 2.43 or newer for the `net_visualizator` window.
 
-The binaries are in `/tmpu/NetData/release/`. The release archive holds the same two files and the built web page in `web/`; after unpacking, `net_listener` needs capabilities:
+Setup (once):
 
 ```bash
+sha256sum -c netdata-2.1.0-linux-x86_64.tar.gz.sha256
+tar -xzf netdata-2.1.0-linux-x86_64.tar.gz
+cd netdata-2.1.0-linux-x86_64
+sudo apt install libpcap0.8t64          # Ubuntu/Debian; the libpcap package elsewhere
 sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
 ```
 
-The page from the archive needs no `trunk`, any static server on the same machine will do:
+Running. Start `net_listener` without `sudo`; it asks for the interface number:
 
 ```bash
-./net_listener --web
-python3 -m http.server 8080 --bind 127.0.0.1 --directory web     # second terminal
-xdg-open "$(cat $XDG_RUNTIME_DIR/netdata-web.url)"               # third terminal
+./net_listener
 ```
+
+The window, in a second terminal in the same directory:
+
+```bash
+./net_visualizator
+```
+
+A browser instead of the window (or along with it):
+
+```bash
+./net_listener --web                                             # first terminal
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web     # second
+xdg-open "$(cat $XDG_RUNTIME_DIR/netdata-web.url)"               # third
+```
+
+Open the whole address from the file: without the token after `#` the page does not connect. If you paste it into a tab that is already open, press F5.
+
+To build the same binaries yourself: `cargo build --release --workspace`, the output is in `/tmpu/NetData/release/`.
 
 ### WASM
 
