@@ -297,13 +297,18 @@ fn format_local(ts_us: i64) -> String {
     )
 }
 
-/// Смещение локальной зоны от UTC в секундах (на не-Linux — 0).
+/// Смещение локальной зоны от UTC в секундах (Linux и браузер; иначе 0).
 fn local_offset_secs() -> i64 {
     #[cfg(target_os = "linux")]
     {
         linux_offset()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_arch = "wasm32")]
+    {
+        // Браузер отдаёт минуты с обратным знаком: для UTC+3 это -180.
+        -(js_sys::Date::new_0().get_timezone_offset() as i64) * 60
+    }
+    #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
     {
         0
     }

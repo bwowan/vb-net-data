@@ -15,6 +15,7 @@ mod counters;
 mod device;
 mod ipc_sender;
 mod parser;
+mod web;
 
 
 #[allow(dead_code)]
@@ -28,6 +29,31 @@ const POOL_COUNT: usize = 1024;
 static SOCKET_PATH: &str = "/tmpu/net_listener_stats2.sock";
 
 /// Собирает конвейер «захват → парсеры → консоль и IPC» и ждёт Ctrl+C или конца захвата.
+/// `--web` или `--web=ПОРТ` включают выход для браузера.
+fn web_port(args: impl Iterator<Item = String>) -> Result<Option<u16>> {
+    let mut port = None;
+    for arg in args {
+        port = match arg.split_once('=') {
+            None if arg == "--web" => Some(web::DEFAULT_PORT),
+            Some(("--web", value)) => Some(value.parse()?),
+            _ => anyhow::bail!("unknown argument {arg}; usage: net_listener [--web[=PORT]]"),
+        };
+    }
+    Ok(port)
+}
+
+/// Адрес страницы содержит ключ, поэтому в общий лог он не пишется.
+fn announce(url: &str) {
+    println!("Web page: {url}");
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let path = std::path::Path::new(&dir).join("netdata-web.url");
+        match web::write_private(&path, &format!("{url}\n")) {
+            Ok(()) => println!("Also saved to {}", path.display()),
+            Err(e) => println!("Failed to save the address: {e}"),
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let log_file = match std::fs::File::create("/tmpu/net_listener.log") {
@@ -45,6 +71,8 @@ async fn main() -> Result<()> {
         println!("Failed to init tracing subscriber: {e}");
         return Err(anyhow::anyhow!(e));
     }
+
+    let web_port = web_port(std::env::args().skip(1))?;
 
     // 1. Выбираем сетевое устройство.
     let net_device = match device::select_network_device() {
@@ -87,6 +115,14 @@ async fn main() -> Result<()> {
         || ipc_sender::run(SOCKET_PATH, rx, shutdown_flag, counters)
     }));
 
+
+    // Порт занимается и ключ пишется до старта консоли, чтобы ошибка и адрес были видны.
+    if let Some(port) = web_port {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+        let token = web::load_token()?;
+        announce(&format!("http://127.0.0.1:8080/#port={port}&token={token}"));
+        tokio::spawn(web::run(listener, token, parser_2_client_sender.subscribe(), counters.clone()));
+    }
 
     let mut parsers_handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(num_parsers); 
     for _ in 0..num_parsers {

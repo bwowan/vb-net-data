@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 
-use common::{CapMeta, EthType, IpL4, ListenerStats, NetData, NetPayload, UdpApp};
+use common::{CapMeta, EthType, IpL4, IpcMsg, ListenerStats, NetData, NetPayload, UdpApp};
 use web_time::{Duration, Instant};
 
 use crate::row::{self, Row};
@@ -200,6 +200,14 @@ impl Store {
                 (&mut self.data, DATA_CAP)
             };
             insert_by_seq(ring, cap, Row::from_owned(meta, data));
+        }
+    }
+
+    /// Одно сообщение от `net_listener`. `keep_row` — как у [`Store::ingest`].
+    pub fn apply(&mut self, msg: IpcMsg, keep_row: bool) {
+        match msg {
+            IpcMsg::Packet { meta, data } => self.ingest(meta, data, keep_row),
+            IpcMsg::Stats(stats) => self.set_listener(stats),
         }
     }
 

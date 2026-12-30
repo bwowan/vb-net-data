@@ -92,6 +92,32 @@
 
 На обычной машине за коммутатором виден только свой трафик и широковещательный.
 
+### Снимки экрана (браузер)
+
+**Соединения**
+
+![Соединения](<images/pic.png>)
+
+**MAC-адреса**
+
+![MAC-адреса](<images/pic_02(MAC).png>)
+
+**IP-адреса**
+
+![IP-адреса](<images/pic_03(IP).png>)
+
+**Протоколы**
+
+![Протоколы](<images/pic_04(Protocols).png>)
+
+**Схема сети по IP**
+
+![Схема сети по IP](<images/pic_05(net_ip).png>)
+
+**Схема сети по MAC**
+
+![Схема сети по MAC](<images/pic_06(net_mac).png>)
+
 ## Потери и очереди
 
 Кадр до разбора делится на управляющий и данные. Из 1024 слотов пула 10% оставлено управляющим: при перегрузке первыми отбрасываются данные. Номер кадра растёт и на потерянных, поэтому потеря видна по пропуску.
@@ -169,14 +195,27 @@ sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
 
 `net_listener` для WASM не собирается: ему нужны libpcap и сырой сокет.
 
-**Библиотека** визуализатора собирается. Время берётся из `web-time`. Клиент датаграмм Unix, `libc` и `tracing-subscriber` в эту цель не входят. На выходе `rlib`, а не страница, которую можно открыть.
+Визуализатор собирается и в окно, и в страницу браузера из одного кода. Интерфейс общий; `native.rs` читает Unix-сокет, `web.rs` — WebSocket.
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo build -p net_visualizator --lib --target wasm32-unknown-unknown
+cargo install trunk --locked      # один раз
 ```
 
-Входа из браузера по-прежнему нет: ни `eframe::WebRunner`, ни `index.html`, ни `Trunk.toml`, ни источника по WebSocket. Бинарник `net_visualizator` остаётся нативным (`cargo build --bin net_visualizator`).
+Запуск в браузере:
+
+```bash
+/tmpu/NetData/debug/net_listener --web      # или --web=ПОРТ, по умолчанию 9001
+cd net_visualizator && trunk serve           # страница на 127.0.0.1:8080
+```
+
+`net_listener` печатает адрес страницы и пишет его в `$XDG_RUNTIME_DIR/netdata-web.url`:
+
+```bash
+xdg-open "$(cat $XDG_RUNTIME_DIR/netdata-web.url)"
+```
+
+В адресе есть ключ доступа: не передавайте его. WebSocket слушает только `127.0.0.1` и принимает страницы только с localhost. С другой машины — через SSH-туннель: `ssh -L 8080:127.0.0.1:8080 -L 9001:127.0.0.1:9001 хост`.
 
 ## Запуск
 
@@ -187,6 +226,8 @@ cargo build -p net_visualizator --lib --target wasm32-unknown-unknown
 ![Отчёт в терминале](images/pic01.png)
 
 ![Меню фильтров](images/pic02.png)
+
+![Статистика и UDP-приложения в терминале](<images/pic_07(term).png>)
 
 **Важно:** для захвата пакетов `net_listener` нужны повышенные права.
 

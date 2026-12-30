@@ -23,7 +23,7 @@ use egui_extras::{Column, TableBuilder};
 use crate::filter::{self, Filter};
 use crate::graph::{self, GraphView};
 use crate::row::Row;
-use crate::source::LinkState;
+use crate::source::{DataSource, LinkState};
 use crate::store::{self, ConnKey, ConnProto, ConnRec, Stats, Store, Tot};
 use crate::tally::{AddrTally, Tally};
 
@@ -117,6 +117,8 @@ pub struct App {
     next_id: u64,
     /// Запуск listener, к которому относятся `Tab::expanded`.
     run_id: Option<u64>,
+    /// Источник, который опрашивается при отрисовке. `None` в окне: там кадры кладёт свой поток.
+    feed: Option<Box<dyn DataSource>>,
 }
 
 impl App {
@@ -146,7 +148,34 @@ impl App {
             active: 0,
             next_id: 9,
             run_id: None,
+            feed: None,
         }
+    }
+}
+
+impl App {
+    /// Для браузера, где отдельного потока приёма нет.
+    pub fn with_feed(mut self, feed: Box<dyn DataSource>) -> Self {
+        self.feed = Some(feed);
+        self
+    }
+
+    /// Забирает накопившееся у источника и кладёт в `Store`.
+    fn pump_feed(&mut self) {
+        let Some(feed) = &mut self.feed else {
+            return;
+        };
+        let mut batch = Vec::new();
+        feed.poll(&mut batch);
+        let keep = !self.paused.load(Ordering::Relaxed);
+        let mut store = self.store.lock().unwrap_or_else(|err| err.into_inner());
+        for msg in batch {
+            store.apply(msg, keep);
+        }
+        store.tick();
+        store.evict_conns();
+        store.set_link(feed.state());
+        store.set_decode_errors(feed.decode_errors());
     }
 }
 
@@ -160,6 +189,7 @@ impl eframe::App for App {
             .request_repaint_after(std::time::Duration::from_millis(100));
         // `Store` общий с потоком приёма, поэтому берём мьютекс на время отрисовки кадра.
         // Клон `Arc` нужен, чтобы замок не держал заимствованным весь `self`.
+        self.pump_feed();
         let store = Arc::clone(&self.store);
         let store = store.lock().unwrap_or_else(|err| err.into_inner());
         // После перезапуска listener те же `seq` достанутся другим кадрам.

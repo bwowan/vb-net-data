@@ -91,6 +91,32 @@ Tabs are added with `+`, renamed and closed with the right mouse button. The bot
 
 On an ordinary host behind a switch only its own and broadcast traffic is visible.
 
+### Screenshots (browser)
+
+**Connections**
+
+![Connections](<images/pic.png>)
+
+**MAC addresses**
+
+![MAC addresses](<images/pic_02(MAC).png>)
+
+**IP addresses**
+
+![IP addresses](<images/pic_03(IP).png>)
+
+**Protocols**
+
+![Protocols](<images/pic_04(Protocols).png>)
+
+**Network graph by IP**
+
+![Network graph by IP](<images/pic_05(net_ip).png>)
+
+**Network graph by MAC**
+
+![Network graph by MAC](<images/pic_06(net_mac).png>)
+
 ## Losses and queues
 
 A frame is classified as control or data before it is parsed. 10% of the 1024 pool slots are reserved for control frames, so under load data is dropped first. Frame numbers advance on lost frames too, so a loss shows up as a gap.
@@ -168,14 +194,27 @@ sudo setcap cap_net_raw,cap_net_admin=eip ./net_listener
 
 `net_listener` does not build for WASM: it needs libpcap and a raw socket.
 
-The visualizer **library** does. Time comes from `web-time`. The Unix datagram client, `libc`, and `tracing-subscriber` are left out of this target. The result is an `rlib`, not a page you can open.
+The visualizer builds both as a native window and as a browser page from one code base. The UI is shared; `native.rs` reads the Unix socket, `web.rs` reads a WebSocket.
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo build -p net_visualizator --lib --target wasm32-unknown-unknown
+cargo install trunk --locked      # once
 ```
 
-There is still no browser entry: no `eframe::WebRunner`, `index.html`, `Trunk.toml`, or WebSocket source. The `net_visualizator` binary stays native (`cargo build --bin net_visualizator`).
+Running in a browser:
+
+```bash
+/tmpu/NetData/debug/net_listener --web      # or --web=PORT, 9001 by default
+cd net_visualizator && trunk serve           # the page is on 127.0.0.1:8080
+```
+
+`net_listener` prints the page address and writes it to `$XDG_RUNTIME_DIR/netdata-web.url`:
+
+```bash
+xdg-open "$(cat $XDG_RUNTIME_DIR/netdata-web.url)"
+```
+
+The address carries an access token: do not share it. The WebSocket listens on `127.0.0.1` only and accepts pages from localhost only. From another machine use an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 -L 9001:127.0.0.1:9001 host`.
 
 ## Running
 
@@ -186,6 +225,8 @@ The terminal report lists protocols, MAC addresses, ARP, IP addresses, and TCP c
 ![Terminal report](images/pic01.png)
 
 ![Filter menu](images/pic02.png)
+
+![Terminal statistics and UDP applications](<images/pic_07(term).png>)
 
 **Important:** `net_listener` requires elevated privileges to capture packets.
 

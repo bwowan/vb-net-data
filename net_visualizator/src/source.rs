@@ -145,6 +145,110 @@ mod uds {
 #[cfg(unix)]
 pub use uds::UdsSource;
 
+#[cfg(target_arch = "wasm32")]
+mod ws {
+    //! Приём по WebSocket в браузере. Потока нет: браузер сам вызывает обработчик,
+    //! тот складывает байты в очередь, а `poll` разбирает их при отрисовке.
+
+    use std::collections::VecDeque;
+    use std::ops::ControlFlow;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use common::IpcMsg;
+    use ewebsock::{WsEvent, WsMessage, WsSender};
+    use web_time::{Duration, Instant};
+
+    use super::{DataSource, LinkState};
+
+    const RETRY_EVERY: Duration = Duration::from_secs(1);
+    /// Свёрнутая вкладка не рисуется и очередь не разбирает: старое выбрасывается.
+    const QUEUE_CAP: usize = 8192;
+
+    pub struct WsSource {
+        url          : String,
+        queue        : Arc<Mutex<VecDeque<Vec<u8>>>>,
+        alive        : Arc<AtomicBool>,
+        sender       : Option<WsSender>, // Держит соединение открытым: `Drop` его закрывает.
+        connected_at : Instant,
+        last_rx      : Option<Instant>,
+        decode_errors: u64,
+    }
+
+    impl WsSource {
+        pub fn new(url: String) -> Self {
+            let mut source = Self {
+                url,
+                queue: Arc::default(),
+                alive: Arc::default(),
+                sender: None,
+                connected_at: Instant::now(),
+                last_rx: None,
+                decode_errors: 0,
+            };
+            source.connect();
+            source
+        }
+
+        fn connect(&mut self) {
+            self.connected_at = Instant::now();
+            // Свой флаг на каждое соединение: запоздалое событие старого не тронет новое.
+            self.alive = Arc::new(AtomicBool::new(true));
+            let (queue, alive) = (self.queue.clone(), self.alive.clone());
+            let on_event = Box::new(move |event| {
+                match event {
+                    WsEvent::Message(WsMessage::Binary(bytes)) => {
+                        let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        if queue.len() >= QUEUE_CAP {
+                            queue.pop_front();
+                        }
+                        queue.push_back(bytes);
+                    }
+                    WsEvent::Closed | WsEvent::Error(_) => alive.store(false, Ordering::Relaxed),
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
+            self.sender = ewebsock::ws_connect(self.url.clone(), ewebsock::Options::default(), on_event).ok();
+            if self.sender.is_none() {
+                self.alive.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl DataSource for WsSource {
+        fn poll(&mut self, out: &mut Vec<IpcMsg>) {
+            if !self.alive.load(Ordering::Relaxed) && self.connected_at.elapsed() >= RETRY_EVERY {
+                self.connect();
+            }
+            let frames = std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()));
+            for bytes in frames {
+                match common::net_serde::decode(&bytes) {
+                    Ok(msg) => {
+                        self.last_rx = Some(Instant::now());
+                        out.push(msg);
+                    }
+                    Err(_) => self.decode_errors += 1,
+                }
+            }
+        }
+
+        fn state(&self) -> LinkState {
+            match self.last_rx {
+                Some(last_rx) => LinkState::Connected { last_rx },
+                None => LinkState::Waiting,
+            }
+        }
+
+        fn decode_errors(&self) -> u64 {
+            self.decode_errors
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use ws::WsSource;
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::io::ErrorKind;
